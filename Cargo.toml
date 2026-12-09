@@ -1,0 +1,12 @@
+[package]
+name = "skelly-example-server"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/FTRST/skelly-example-server"
+description = "Example HTTP server that ingests a JSON play payload and plays it out on the Animated Skelly through the skelly library."
+
+[dependencies]
+skelly = { path = "../skelly-lib", features = ["ble"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync"] }
+serde_json = "1"

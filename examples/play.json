@@ -1,0 +1,12 @@
+{
+  "steps": [
+    { "op": "setup" },
+    { "op": "speak", "text": "The example server is playing this payload on the Skelly." },
+    { "op": "move", "mask": "01", "dwell_ms": 3000 },
+    { "op": "move", "mask": "02", "dwell_ms": 3000 },
+    { "op": "move", "mask": "04", "dwell_ms": 3000 },
+    { "op": "move", "mask": "07", "dwell_ms": 3000 },
+    { "op": "status" },
+    { "op": "close" }
+  ]
+}
