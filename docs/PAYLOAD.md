@@ -84,7 +84,7 @@ Reuse an existing live session (no `setup`; server keeps it from an earlier `/pl
 ```
 
 - `ok` — true only when **every** step succeeded.
-- `attested` — the last session's verdict (`UNKNOWN` if no session remains).
+- `attested` — the session's verdict at the last `setup`/`status` step, even if a later `close` released the link (`UNKNOWN` if no session was ever opened).
 - `steps[].detail` — human transcript; `sent` is the write receipt, `live_action` is the box's own
   `BBE1` echo (the proof).
 - `session` — `null` after a `close`; otherwise the five layers + evidence.

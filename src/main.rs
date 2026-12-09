@@ -112,6 +112,7 @@ fn session_json(s: &Session) -> Value {
 async fn play(steps: &[Step], cfg: Config, existing: Option<Session>) -> (Value, Option<Session>) {
     let mut session = existing;
     let mut results = Vec::new();
+    let mut attested = "UNKNOWN".to_string();
     for (i, step) in steps.iter().enumerate() {
         let (op, ok, detail): (&str, bool, String) = match step {
             Step::Setup { fresh_pair } => {
@@ -122,6 +123,7 @@ async fn play(steps: &[Step], cfg: Config, existing: Option<Session>) -> (Value,
                     c.fresh_pair = *fresh_pair;
                     match Session::open(c).await {
                         Ok(s) => {
+                            attested = s.attested().label().to_string();
                             let d = format!("attested={} · {}", s.attested().label(), s.status().labels().iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" · "));
                             session = Some(s);
                             ("setup", true, d)
@@ -159,7 +161,10 @@ async fn play(steps: &[Step], cfg: Config, existing: Option<Session>) -> (Value,
                 ("wait", true, format!("waited {ms} ms"))
             }
             Step::Status => match &session {
-                Some(s) => ("status", true, format!("attested={}", s.attested().label())),
+                Some(s) => {
+                    attested = s.attested().label().to_string();
+                    ("status", true, format!("attested={}", s.attested().label()))
+                }
                 None => ("status", false, "no session".into()),
             },
             Step::Close => match session.take() {
@@ -173,10 +178,6 @@ async fn play(steps: &[Step], cfg: Config, existing: Option<Session>) -> (Value,
         results.push(json!({ "index": i, "op": op, "ok": ok, "detail": detail }));
     }
 
-    let attested = session
-        .as_ref()
-        .map(|s| s.attested().label())
-        .unwrap_or("UNKNOWN");
     let log = session.as_ref().map(|s| s.log().to_vec()).unwrap_or_default();
     let all_ok = results.iter().all(|r| r["ok"].as_bool().unwrap_or(false));
     let out = json!({
