@@ -569,8 +569,8 @@ async fn main() -> Result<(), String> {
         return Ok(());
     }
 
-    let listener = TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| format!("bind {port}: {e}"))?;
-    println!("skelly-example-server on http://127.0.0.1:{port} — GET /health · GET /status · POST /play · POST /setup /speak /move · WS /stream");
+    let listener = TcpListener::bind(("0.0.0.0", port)).await.map_err(|e| format!("bind {port}: {e}"))?;
+    println!("skelly-example-server on http://0.0.0.0:{port} (LAN-reachable) — GET /health · GET /status · POST /play · POST /setup /speak /move · WS /stream");
     let shared: Shared = Arc::new(Mutex::new(None));
 
     loop {
