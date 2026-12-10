@@ -15,7 +15,7 @@
 
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use skelly::{scan, unhex, Config, Mask, Part, Session, CMD_CA, CMD_C6, CMD_D0, CMD_E0, CMD_E1, CMD_E5, CMD_E6, CMD_FA, CMD_FD, CMD_FE};
+use skelly_ble::{scan, unhex, Config, Mask, Part, Session, CMD_CA, CMD_C6, CMD_D0, CMD_E0, CMD_E1, CMD_E5, CMD_E6, CMD_FA, CMD_FD, CMD_FE};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;

@@ -1,20 +1,22 @@
 # skelly-example-server
 
-An **example HTTP server** for the [`skelly`](../skelly-lib) library. It ingests a JSON **play
-payload** — an ordered list of connection/action requests — and plays it out on the Animated Skelly:
-bring the route up, speak, move servo groups, wait, read status, close.
+An **example WebSocket + HTTP server** for the [`skelly-ble`](https://github.com/FTRST/skelly-ble)
+crate. It manages the box connection and plays payloads on the Animated Skelly: bring the route up,
+speak, move servo groups, wait, read status, close.
 
-This is the demo seam for the Next.js e2e example: the page posts a payload, the server plays it on
-the box, and the response is a per-step transcript (frames sent, box echoes, layer verdicts).
+Two seams: a JSON **play payload** over HTTP, and a **WebSocket stream** where one message is one
+command (`setup`, `speak`, `move`, `status`, `cmd`, `close`). `speak` streams TTS text to the Rust
+side, which emits it through A2DP.
 
 ## Run
 
 ```bash
-cargo run -- --port 3102                 # HTTP server
+cargo run -- --port 3102                 # HTTP + WS server
 cargo run -- --payload examples/play.json   # one-shot replay, prints the transcript
 ```
 
-Requires the `skelly` library checkout next to this repo (`path = "../skelly-lib"`). macOS host tools
+The crate is pulled from GitHub today (`git = "https://github.com/FTRST/skelly-ble"`); once
+`skelly-ble` is on crates.io the dependency becomes `skelly-ble = "0.1"`. macOS host tools
 (`blueutil`, `SwitchAudioSource`, `system_profiler`, `say`) must be on `PATH`.
 
 ## Endpoints

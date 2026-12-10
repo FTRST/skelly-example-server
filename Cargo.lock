@@ -723,8 +723,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "skelly"
+name = "skelly-ble"
 version = "0.1.0"
+source = "git+https://github.com/FTRST/skelly-ble#2fdc698234c4bf4e1e03a332e8355584098471cd"
 dependencies = [
  "btleplug",
  "futures",
@@ -738,7 +739,7 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "serde_json",
- "skelly",
+ "skelly-ble",
  "tokio",
  "tokio-tungstenite",
 ]
