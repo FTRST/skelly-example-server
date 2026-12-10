@@ -22,11 +22,33 @@ Requires the `skelly` library checkout next to this repo (`path = "../skelly-lib
 | method | path | meaning |
 |---|---|---|
 | `GET` | `/health` | `{"ok":true,"service":"skelly-example-server","device":"Animated Skelly","port":3102}` |
-| `GET` | `/status` | live session status, or `null` when no session is held |
+| `GET` | `/status` | flat session layers (`ble`/`classic`/`profiles`/`route`/`attested` + evidence); all `UNKNOWN` when no session is held |
 | `POST` | `/play` | parse the body as a play payload and execute it; returns the transcript |
+| `POST` | `/setup` | console-compatible: open (or reuse) the one live session; returns flat layers |
+| `POST` | `/speak` | console-compatible: `{"text":"…"}` on the held session; BLE-silent TTS |
+| `POST` | `/move` | console-compatible: `{"mask":"01","dwell_ms":2500}` on the held session; returns `sent` + `live_action` |
+| `GET` | `/stream` | **WebSocket**: one command per message, one result per reply |
 | `OPTIONS` | any | CORS preflight (204) |
 
 CORS is open (`*`) so the Next.js page can call it from any origin.
+
+## WebSocket stream
+
+`GET /stream` upgrades to a WebSocket (manual RFC6455 handshake). Client sends one JSON message:
+
+```json
+{"type":"setup"}                          {"type":"speak","text":"…"}
+{"type":"move","mask":"01","dwell_ms":2500}
+{"type":"status"}                         {"type":"close"}
+```
+
+Each message gets one reply. `setup`/`status` replies are flat layers (`service`, `ble`,
+`classic`, `profiles`, `route`, `attested`, `services`, `output`, `audio_bt`); `move` replies carry
+`mask`, `sent`, `query`, `live_action` (the box's `BBE1` echo); `speak` replies carry `spoke`.
+
+`speak` streams the TTS text to the Rust side, which emits it through A2DP — so the audio path is a
+stream, not a one-shot payload. The stream shares the same session as the HTTP endpoints (one BLE
+slot): a `setup` on the stream reuses a session opened over HTTP, and vice versa.
 
 ## Payload
 
@@ -90,12 +112,18 @@ The same sequence was exercised on the box: setup attested `PRESENT` (`AVRCP A2D
 `Animated Skelly(Live)`), speech heard from the box, masks `01/02/04/07` moved head → arm → torso →
 all with `BBE1` echoing each mask. The library's `speak`/`servo` examples produced the same frames.
 
+Stream verified on the box: the Next.js `/e2e` panel opened `/stream`, `setup` replied `session
+reused (BLE already held)`, `move 01` replied `sent AACA010000000000000051 · live_action=01`, and
+`speak` replied `spoke: The live stream is speaking through the Skelly.` — the same held session
+served the HTTP console simultaneously.
+
 ## Layout
 
 ```
-src/main.rs     payload parser + executor + minimal HTTP (tokio)
+src/main.rs     payload parser + executor + minimal HTTP + WebSocket (tokio/tungstenite)
 examples/play.json
 docs/PAYLOAD.md
+docs/STREAM.md
 ```
 
 MIT © 2026 FTRST.
