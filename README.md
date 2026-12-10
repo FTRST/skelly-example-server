@@ -15,8 +15,7 @@ cargo run -- --port 3102                 # HTTP + WS server
 cargo run -- --payload examples/play.json   # one-shot replay, prints the transcript
 ```
 
-The crate is pulled from GitHub today (`git = "https://github.com/FTRST/skelly-ble"`); once
-`skelly-ble` is on crates.io the dependency becomes `skelly-ble = "0.1"`. macOS host tools
+The crate is pulled from crates.io (`skelly-ble = "0.1"`). macOS host tools
 (`blueutil`, `SwitchAudioSource`, `system_profiler`, `say`) must be on `PATH`.
 
 ## Endpoints

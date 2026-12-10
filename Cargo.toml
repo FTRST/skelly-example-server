@@ -7,7 +7,7 @@ repository = "https://github.com/FTRST/skelly-example-server"
 description = "Example WebSocket + HTTP server that manages the Animated Skelly connection and plays payloads through the skelly-ble crate."
 
 [dependencies]
-skelly-ble = { git = "https://github.com/FTRST/skelly-ble", features = ["ble"] }
+skelly-ble = { version = "0.1", features = ["ble"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync"] }
 tokio-tungstenite = "0.24"
 futures = "0.3"
