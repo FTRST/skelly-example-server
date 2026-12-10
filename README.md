@@ -23,7 +23,7 @@ Requires the `skelly` library checkout next to this repo (`path = "../skelly-lib
 |---|---|---|
 | `GET` | `/health` | `{"ok":true,"service":"skelly-example-server","device":"Animated Skelly","port":3102}` |
 | `GET` | `/status` | flat session layers (`ble`/`classic`/`profiles`/`route`/`attested` + evidence); all `UNKNOWN` when no session is held |
-| `GET` | `/scan` | backend BLE scan (6 s): `{"ok":true,"devices":[{"id","name","address","rssi"}]}` sorted by RSSI — the UI's "Bluetooth check" |
+| `GET` | `/scan` | backend BLE scan (6 s): `{"ok":true,"devices":[{"id","name","address","rssi","tx_power","services","manufacturer_ids"}]}` sorted by RSSI — names + Bluetooth SIG company IDs identify devices despite macOS's `00:00` address |
 | `POST` | `/connect` | `{"name":"Animated Skelly"}` — the backend makes the one BLE connection + route; returns flat layers |
 | `POST` | `/disconnect` | release the backend's BLE link (classic follows in ~2 s) |
 | `POST` | `/cmd` | `{"cmd":"E5","payload":""}` — any `AA` command on the held session; returns `frame` + `reply` |

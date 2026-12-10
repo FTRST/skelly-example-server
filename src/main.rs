@@ -636,7 +636,7 @@ async fn main() -> Result<(), String> {
                         .iter()
                         .map(|d| {
                             let rssi = d.rssi.unwrap_or(-999) as i64;
-                            (rssi, json!({ "id": d.id, "name": d.name, "address": d.address, "rssi": d.rssi }))
+                            (rssi, json!({ "id": d.id, "name": d.name, "address": d.address, "rssi": d.rssi, "tx_power": d.tx_power, "services": d.services, "manufacturer_ids": d.manufacturer_ids }))
                         })
                         .collect();
                     rows.sort_by(|a, b| b.0.cmp(&a.0));
