@@ -31,6 +31,7 @@ Each message is one JSON object with a `type`:
 | `speak` | `text` (required) | `say` through the attested A2DP sink; **no BLE frames**; fails if route not `PRESENT` |
 | `move` | `mask` (required; `"01"`/`7`/`["head","arm"]`), `dwell_ms` (default 3000) | `CA` write, hold, `E1` query; reply carries `sent` + `live_action` |
 | `status` | — | flat layers; no BLE traffic |
+| `cmd` | `cmd` (required: FD/FE/CA/C6/D0/E0/E1/E5/E6/FA), `payload` (hex), `timeout_ms` (default 2000) | write one `AA` frame, wait its `BB<cmd>` reply; reply carries `frame` + `reply` |
 | `close` | — | release BLE; classic link follows in ~2 s |
 
 ## Server → client replies

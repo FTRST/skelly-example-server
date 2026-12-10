@@ -15,7 +15,7 @@
 
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use skelly::{Config, Mask, Part, Session};
+use skelly::{scan, unhex, Config, Mask, Part, Session, CMD_CA, CMD_C6, CMD_D0, CMD_E0, CMD_E1, CMD_E5, CMD_E6, CMD_FA, CMD_FD, CMD_FE};
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -101,6 +101,22 @@ fn parse_steps(v: &Value) -> Result<Vec<Step>, String> {
         }
     }
     Ok(out)
+}
+
+fn cmd_byte(name: &str) -> Option<u8> {
+    match name.trim().to_uppercase().as_str() {
+        "FD" => Some(CMD_FD),
+        "FE" => Some(CMD_FE),
+        "CA" => Some(CMD_CA),
+        "C6" => Some(CMD_C6),
+        "D0" => Some(CMD_D0),
+        "E0" => Some(CMD_E0),
+        "E1" => Some(CMD_E1),
+        "E5" => Some(CMD_E5),
+        "E6" => Some(CMD_E6),
+        "FA" => Some(CMD_FA),
+        _ => None,
+    }
 }
 
 fn session_json(s: &Session) -> Value {
@@ -373,6 +389,9 @@ async fn run_command(shared: &Shared, cfg: &Config, v: &Value) -> Value {
                 return out;
             }
             let mut c = cfg.clone();
+            if let Some(name) = v.get("name").and_then(|n| n.as_str()) {
+                c.device_name = name.to_string();
+            }
             c.fresh_pair = v.get("fresh_pair").and_then(|f| f.as_bool()).unwrap_or(false);
             match Session::open(c).await {
                 Ok(s) => {
@@ -431,6 +450,33 @@ async fn run_command(shared: &Shared, cfg: &Config, v: &Value) -> Value {
                     Err(e) => json!({ "type": "result", "op": "move", "ok": false, "detail": e }),
                 },
                 None => json!({ "type": "result", "op": "move", "ok": false, "detail": "no session — send setup first" }),
+            }
+        }
+        "cmd" => {
+            let name = v.get("cmd").and_then(|c| c.as_str()).unwrap_or("");
+            let Some(cmd) = cmd_byte(name) else {
+                return json!({ "type": "result", "op": "cmd", "ok": false, "detail": format!("unknown cmd '{name}' (FD/FE/CA/C6/D0/E0/E1/E5/E6/FA)") });
+            };
+            let payload_hex = v.get("payload").and_then(|p| p.as_str()).unwrap_or("");
+            let payload = match unhex(payload_hex) {
+                Ok(p) => p,
+                Err(e) => return json!({ "type": "result", "op": "cmd", "ok": false, "detail": e }),
+            };
+            let timeout = Duration::from_millis(v.get("timeout_ms").and_then(|t| t.as_u64()).unwrap_or(2000));
+            match guard.as_mut() {
+                Some(s) => match s.command(cmd, &payload, timeout).await {
+                    Ok(cr) => json!({
+                        "type": "result",
+                        "op": "cmd",
+                        "ok": true,
+                        "cmd": format!("{:02X}", cmd),
+                        "frame": cr.frame,
+                        "reply": cr.reply,
+                        "detail": format!("TX {} · RX {}", cr.frame, cr.reply.clone().unwrap_or_else(|| "none".into())),
+                    }),
+                    Err(e) => json!({ "type": "result", "op": "cmd", "ok": false, "detail": e }),
+                },
+                None => json!({ "type": "result", "op": "cmd", "ok": false, "detail": "no session — send setup first" }),
             }
         }
         "status" => match guard.as_ref() {
@@ -583,6 +629,42 @@ async fn main() -> Result<(), String> {
                     }
                 }
                 (200, out)
+            }
+            ("GET", "/scan") => match scan(Duration::from_secs(6)).await {
+                Ok(list) => {
+                    let mut rows: Vec<(i64, Value)> = list
+                        .iter()
+                        .map(|d| {
+                            let rssi = d.rssi.unwrap_or(-999) as i64;
+                            (rssi, json!({ "id": d.id, "name": d.name, "address": d.address, "rssi": d.rssi }))
+                        })
+                        .collect();
+                    rows.sort_by(|a, b| b.0.cmp(&a.0));
+                    let devices: Vec<Value> = rows.into_iter().map(|(_, v)| v).collect();
+                    (200, json!({ "ok": true, "service": "skelly-example-server", "devices": devices }))
+                }
+                Err(e) => (500, json!({ "ok": false, "error": e })),
+            },
+            ("POST", "/connect") => {
+                let v = serde_json::from_str::<Value>(&body).unwrap_or(json!({}));
+                let name = v.get("name").and_then(|n| n.as_str()).unwrap_or("Animated Skelly");
+                let mut req = json!({ "type": "setup", "name": name });
+                if let Some(fp) = v.get("fresh_pair") {
+                    req["fresh_pair"] = fp.clone();
+                }
+                let out = run_command(&shared, &cfg, &req).await;
+                let code = if out["ok"].as_bool().unwrap_or(false) { 200 } else { 500 };
+                (code, out)
+            }
+            ("POST", "/disconnect") => {
+                let out = run_command(&shared, &cfg, &json!({ "type": "close" })).await;
+                (200, out)
+            }
+            ("POST", "/cmd") => {
+                let v = serde_json::from_str::<Value>(&body).unwrap_or(json!({}));
+                let out = run_command(&shared, &cfg, &json!({ "type": "cmd", "cmd": v.get("cmd").cloned().unwrap_or(json!("")), "payload": v.get("payload").cloned().unwrap_or(json!("")) })).await;
+                let code = if out["ok"].as_bool().unwrap_or(false) { 200 } else { 409 };
+                (code, out)
             }
             ("POST", "/setup") => {
                 let out = run_command(&shared, &cfg, &json!({"type": "setup"})).await;
