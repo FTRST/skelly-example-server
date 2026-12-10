@@ -724,9 +724,9 @@ dependencies = [
 
 [[package]]
 name = "skelly-ble"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "34be97b06329a21c5d1741254539711ac0294b019081a4be630390d5a311ca32"
+checksum = "b1952bc7e90f071deb5f4eef089ba3698855d4285fe3467db522cf7c1f1bf183"
 dependencies = [
  "btleplug",
  "futures",
