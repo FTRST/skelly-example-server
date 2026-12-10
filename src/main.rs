@@ -1,21 +1,30 @@
 //! Example server for the `skelly` library.
 //!
-//! It ingests a **play payload** — an ordered list of connection/action requests — and plays it out
-//! on the box: `setup`, `speak`, `move` (servo masks), `wait`, `status`, `close`.
+//! Two ways to drive the box:
+//! - **HTTP play payload** — `POST /play` with `{"steps":[…]}`; plus the console-compatible
+//!   `POST /setup`, `POST /speak`, `POST /move`.
+//! - **WebSocket stream** — `GET /stream` (Upgrade). Each message is one command
+//!   (`setup`/`speak`/`move`/`status`/`close`); each reply is a result with the frames sent and the
+//!   box's `BBE1` echo. `speak` carries the TTS text that the Rust side emits through A2DP, so the
+//!   audio path is a stream too, not a one-shot.
 //!
 //! ```bash
-//! cargo run -- --port 3102                 # HTTP: GET /health, GET /status, POST /play
+//! cargo run -- --port 3102                 # HTTP + WS server
 //! cargo run -- --payload play.json        # one-shot: play a file, print the transcript
 //! ```
-//!
-//! The payload schema and response shape are in `docs/PAYLOAD.md`.
 
+use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use skelly::{Config, Mask, Part, Session};
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Mutex;
+use tokio_tungstenite::tungstenite::protocol::Role;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::WebSocketStream;
 
 #[derive(Debug, Clone)]
 enum Step {
@@ -191,7 +200,11 @@ async fn play(steps: &[Step], cfg: Config, existing: Option<Session>) -> (Value,
     (out, session)
 }
 
-async fn read_request(stream: &mut TcpStream) -> io::Result<(String, String, String)> {
+// ---------------------------------------------------------------------------------------------
+// HTTP plumbing
+// ---------------------------------------------------------------------------------------------
+
+async fn read_request(stream: &mut TcpStream) -> io::Result<(String, String, String, String)> {
     let mut data = Vec::new();
     let mut tmp = [0u8; 4096];
     let mut header_end = None;
@@ -232,7 +245,7 @@ async fn read_request(stream: &mut TcpStream) -> io::Result<(String, String, Str
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("").to_string();
     let path = parts.next().unwrap_or("").to_string();
-    Ok((method, path, body))
+    Ok((method, path, body, head))
 }
 
 async fn respond(stream: &mut TcpStream, code: u16, value: &Value) -> io::Result<()> {
@@ -244,6 +257,233 @@ async fn respond(stream: &mut TcpStream, code: u16, value: &Value) -> io::Result
     stream.write_all(head.as_bytes()).await?;
     stream.write_all(body.as_bytes()).await?;
     stream.flush().await
+}
+
+// ---------------------------------------------------------------------------------------------
+// WebSocket handshake (manual, so the request headers we already read are not lost)
+// ---------------------------------------------------------------------------------------------
+
+fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0];
+    let mut msg = data.to_vec();
+    let bit_len = (data.len() as u64) * 8;
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.chunks(64) {
+        let mut w = [0u32; 80];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
+        }
+        for i in 16..80 {
+            let x = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16];
+            w[i] = x.rotate_left(1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e) = (h[0], h[1], h[2], h[3], h[4]);
+        for (i, wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | ((!b) & d), 0x5A827999u32),
+                20..=39 => (b ^ c ^ d, 0x6ED9EBA1u32),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1BBCDCu32),
+                _ => (b ^ c ^ d, 0xCA62C1D6u32),
+            };
+            let tmp = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = tmp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+    let mut out = [0u8; 20];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        out.push(TABLE[(b[0] >> 2) as usize] as char);
+        out.push(TABLE[(((b[0] & 0x03) << 4) | (b[1] >> 4)) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[(((b[1] & 0x0F) << 2) | (b[2] >> 6)) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(b[2] & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn ws_accept_key(head: &str) -> Option<String> {
+    let key = head
+        .lines()
+        .find(|l| l.to_lowercase().starts_with("sec-websocket-key:"))
+        .and_then(|l| l.split(':').nth(1))
+        .map(|v| v.trim().to_string())?;
+    let mut data = key.into_bytes();
+    data.extend_from_slice(b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
+    Some(base64(&sha1(&data)))
+}
+
+async fn send_upgrade(stream: &mut TcpStream, accept: &str) -> io::Result<()> {
+    let head = format!(
+        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nAccess-Control-Allow-Origin: *\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).await?;
+    stream.flush().await
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shared session + command execution (used by HTTP and WS)
+// ---------------------------------------------------------------------------------------------
+
+type Shared = Arc<Mutex<Option<Session>>>;
+
+/// Run one command against the shared session; returns the reply JSON.
+async fn run_command(shared: &Shared, cfg: &Config, v: &Value) -> Value {
+    let kind = v.get("type").and_then(|t| t.as_str()).unwrap_or("status");
+    let mut guard = shared.lock().await;
+    match kind {
+        "setup" => {
+            if let Some(s) = guard.as_ref() {
+                let mut out = json!({ "type": "result", "op": "setup", "ok": true, "detail": "session reused (BLE already held)", "service": "skelly-example-server" });
+                if let Some(obj) = out.as_object_mut() {
+                    if let Some(sj) = session_json(s).as_object() {
+                        for (k, val) in sj {
+                            obj.insert(k.clone(), val.clone());
+                        }
+                    }
+                }
+                return out;
+            }
+            let mut c = cfg.clone();
+            c.fresh_pair = v.get("fresh_pair").and_then(|f| f.as_bool()).unwrap_or(false);
+            match Session::open(c).await {
+                Ok(s) => {
+                    let detail = format!("attested={} · {}", s.attested().label(), s.status().labels().iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" · "));
+                    let sj = session_json(&s);
+                    let log = s.log().to_vec();
+                    *guard = Some(s);
+                    let mut out = json!({ "type": "result", "op": "setup", "ok": true, "detail": detail, "log": log, "service": "skelly-example-server" });
+                    if let Some(obj) = out.as_object_mut() {
+                        if let Some(sjo) = sj.as_object() {
+                            for (k, val) in sjo {
+                                obj.insert(k.clone(), val.clone());
+                            }
+                        }
+                    }
+                    out
+                }
+                Err(e) => json!({ "type": "result", "op": "setup", "ok": false, "detail": e }),
+            }
+        }
+        "speak" => {
+            let text = v.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
+            if text.is_empty() {
+                return json!({ "type": "result", "op": "speak", "ok": false, "detail": "speak needs 'text'" });
+            }
+            match guard.as_ref() {
+                Some(s) => match s.speak(&text) {
+                    Ok(()) => json!({ "type": "result", "op": "speak", "ok": true, "detail": format!("spoke: {text}"), "spoke": text }),
+                    Err(e) => json!({ "type": "result", "op": "speak", "ok": false, "detail": e }),
+                },
+                None => json!({ "type": "result", "op": "speak", "ok": false, "detail": "no session — send setup first" }),
+            }
+        }
+        "move" => {
+            let mask = match v.get("mask") {
+                Some(m) => match parse_mask(m) {
+                    Ok(mask) => mask,
+                    Err(e) => return json!({ "type": "result", "op": "move", "ok": false, "detail": e }),
+                },
+                None => return json!({ "type": "result", "op": "move", "ok": false, "detail": "move needs 'mask'" }),
+            };
+            let dwell = Duration::from_millis(v.get("dwell_ms").and_then(|d| d.as_u64()).unwrap_or(3000));
+            match guard.as_mut() {
+                Some(s) => match s.move_mask(mask, dwell).await {
+                    Ok(echo) => json!({
+                        "type": "result",
+                        "op": "move",
+                        "ok": true,
+                        "mask": format!("{:02X}", echo.mask),
+                        "label": echo.label,
+                        "sent": echo.sent,
+                        "query": echo.query,
+                        "live_action": echo.live_action.map(|m| format!("{m:02X}")),
+                        "detail": format!("mask {:02X} ({}) · sent {} · live_action={}", echo.mask, echo.label, echo.sent, echo.live_action.map(|m| format!("{m:02X}")).unwrap_or_else(|| "?".into())),
+                    }),
+                    Err(e) => json!({ "type": "result", "op": "move", "ok": false, "detail": e }),
+                },
+                None => json!({ "type": "result", "op": "move", "ok": false, "detail": "no session — send setup first" }),
+            }
+        }
+        "status" => match guard.as_ref() {
+            Some(s) => {
+                let sj = session_json(s);
+                let mut out = json!({ "type": "status", "ok": true, "detail": format!("attested={}", s.attested().label()), "service": "skelly-example-server", "session": sj });
+                if let Some(obj) = out.as_object_mut() {
+                    if let Some(sjo) = sj.as_object() {
+                        for (k, val) in sjo {
+                            obj.insert(k.clone(), val.clone());
+                        }
+                    }
+                }
+                out
+            }
+            None => json!({ "type": "status", "ok": true, "detail": "no session", "session": null, "attested": "UNKNOWN", "service": "skelly-example-server" }),
+        },
+        "close" => match guard.take() {
+            Some(mut s) => {
+                s.close().await;
+                json!({ "type": "result", "op": "close", "ok": true, "detail": "BLE released" })
+            }
+            None => json!({ "type": "result", "op": "close", "ok": true, "detail": "no session to close" }),
+        },
+        other => json!({ "type": "result", "op": other, "ok": false, "detail": format!("unknown type '{other}'") }),
+    }
+}
+
+async fn handle_stream(stream: TcpStream, shared: Shared, cfg: Config) -> Result<(), String> {
+    let ws = WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
+    let (mut write, mut read) = ws.split();
+    while let Some(msg) = read.next().await {
+        let msg = msg.map_err(|e| format!("ws read: {e}"))?;
+        let text = match msg {
+            Message::Text(t) => t.to_string(),
+            Message::Close(_) => break,
+            Message::Ping(_) | Message::Pong(_) | Message::Binary(_) | Message::Frame(_) => continue,
+        };
+        let v: Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(e) => {
+                let out = json!({ "type": "result", "op": "parse", "ok": false, "detail": format!("bad JSON: {e}") });
+                let _ = write.send(Message::Text(out.to_string())).await;
+                continue;
+            }
+        };
+        println!("ws command: {}", v.get("type").and_then(|t| t.as_str()).unwrap_or("?"));
+        let out = run_command(&shared, &cfg, &v).await;
+        if write.send(Message::Text(out.to_string())).await.is_err() {
+            break;
+        }
+    }
+    Ok(())
 }
 
 #[tokio::main]
@@ -284,12 +524,12 @@ async fn main() -> Result<(), String> {
     }
 
     let listener = TcpListener::bind(("127.0.0.1", port)).await.map_err(|e| format!("bind {port}: {e}"))?;
-    println!("skelly-example-server on http://127.0.0.1:{port} — GET /health · GET /status · POST /play");
-    let mut session: Option<Session> = None;
+    println!("skelly-example-server on http://127.0.0.1:{port} — GET /health · GET /status · POST /play · POST /setup /speak /move · WS /stream");
+    let shared: Shared = Arc::new(Mutex::new(None));
 
     loop {
         let (mut stream, peer) = listener.accept().await.map_err(|e| format!("accept: {e}"))?;
-        let (method, path, body) = match read_request(&mut stream).await {
+        let (method, path, body, head) = match read_request(&mut stream).await {
             Ok(req) => req,
             Err(e) => {
                 let _ = respond(&mut stream, 400, &json!({"ok": false, "error": format!("read: {e}")})).await;
@@ -297,18 +537,81 @@ async fn main() -> Result<(), String> {
             }
         };
         println!("{peer} {method} {path}");
+
+        if method == "GET" && path == "/stream" {
+            let accept = match ws_accept_key(&head) {
+                Some(a) => a,
+                None => {
+                    let _ = respond(&mut stream, 400, &json!({"ok": false, "error": "missing Sec-WebSocket-Key"})).await;
+                    continue;
+                }
+            };
+            if let Err(e) = send_upgrade(&mut stream, &accept).await {
+                println!("ws upgrade error: {e}");
+                continue;
+            }
+            let sh = shared.clone();
+            let c = cfg.clone();
+            tokio::spawn(async move {
+                if let Err(e) = handle_stream(stream, sh, c).await {
+                    println!("ws closed: {e}");
+                }
+            });
+            continue;
+        }
+
         let (code, value) = match (method.as_str(), path.as_str()) {
             ("OPTIONS", _) => (204, json!({})),
             ("GET", "/health") => (200, json!({"ok": true, "service": "skelly-example-server", "device": "Animated Skelly", "port": port})),
-            ("GET", "/status") => (200, json!({"ok": true, "session": session.as_ref().map(session_json)})),
+            ("GET", "/status") => {
+                let guard = shared.lock().await;
+                let mut out = json!({"ok": true, "service": "skelly-example-server"});
+                if let Some(obj) = out.as_object_mut() {
+                    if let Some(s) = guard.as_ref() {
+                        if let Some(sj) = session_json(s).as_object() {
+                            for (k, val) in sj {
+                                obj.insert(k.clone(), val.clone());
+                            }
+                        }
+                    } else {
+                        for k in ["ble", "classic", "profiles", "route", "attested"] {
+                            obj.insert(k.into(), json!("UNKNOWN"));
+                        }
+                        obj.insert("services".into(), Value::Null);
+                        obj.insert("output".into(), Value::Null);
+                        obj.insert("audio_bt".into(), json!(false));
+                    }
+                }
+                (200, out)
+            }
+            ("POST", "/setup") => {
+                let out = run_command(&shared, &cfg, &json!({"type": "setup"})).await;
+                let code = if out["ok"].as_bool().unwrap_or(false) { 200 } else { 500 };
+                (code, out)
+            }
+            ("POST", "/speak") => {
+                let v = serde_json::from_str::<Value>(&body)
+                    .unwrap_or_else(|_| json!({"text": body.trim()}));
+                let out = run_command(&shared, &cfg, &json!({"type": "speak", "text": v.get("text").cloned().unwrap_or(json!(body.trim()))})).await;
+                let code = if out["ok"].as_bool().unwrap_or(false) { 200 } else { 409 };
+                (code, out)
+            }
+            ("POST", "/move") => {
+                let v = serde_json::from_str::<Value>(&body).unwrap_or(json!({}));
+                let out = run_command(&shared, &cfg, &json!({"type": "move", "mask": v.get("mask").cloned().unwrap_or(json!(null)), "dwell_ms": v.get("dwell_ms").cloned().unwrap_or(json!(3000))})).await;
+                let code = if out["ok"].as_bool().unwrap_or(false) { 200 } else { 409 };
+                (code, out)
+            }
             ("POST", "/play") => match serde_json::from_str::<Value>(&body) {
                 Ok(v) => match parse_steps(&v) {
                     Ok(steps) => {
                         println!("playing {} steps", steps.len());
-                        let (mut out, next) = play(&steps, cfg.clone(), session.take()).await;
-                        session = next;
+                        let mut guard = shared.lock().await;
+                        let (mut out, next) = play(&steps, cfg.clone(), guard.take()).await;
+                        let live = next.is_some();
+                        *guard = next;
                         if let Some(obj) = out.as_object_mut() {
-                            obj.insert("session_live".into(), json!(session.is_some()));
+                            obj.insert("session_live".into(), json!(live));
                         }
                         (200, out)
                     }
@@ -371,5 +674,12 @@ mod tests {
         let steps = parse_steps(&v).unwrap();
         assert!(matches!(steps[0], Step::Move { dwell, .. } if dwell == Duration::from_millis(3000)));
         assert!(matches!(steps[1], Step::Wait { ms: 1000 }));
+    }
+
+    #[test]
+    fn websocket_accept_key_matches_rfc_example() {
+        // RFC 6455 example key -> "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        let head = "GET /stream HTTP/1.1\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+        assert_eq!(ws_accept_key(head).as_deref(), Some("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
     }
 }

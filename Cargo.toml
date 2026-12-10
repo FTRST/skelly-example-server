@@ -9,4 +9,6 @@ description = "Example HTTP server that ingests a JSON play payload and plays it
 [dependencies]
 skelly = { path = "../skelly-lib", features = ["ble"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync"] }
+tokio-tungstenite = "0.24"
+futures = "0.3"
 serde_json = "1"
