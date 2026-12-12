@@ -1,0 +1,13 @@
+[Unit]
+Description=Unblock and power the onboard Bluetooth radio at boot
+After=bluetooth.service
+Requires=bluetooth.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/rfkill unblock bluetooth
+ExecStart=/usr/bin/bluetoothctl power on
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

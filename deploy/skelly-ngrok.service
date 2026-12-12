@@ -1,0 +1,14 @@
+[Unit]
+Description=ngrok tunnel for the Skelly backend (static domain)
+After=network-online.target skelly-backend.service
+Wants=network-online.target
+
+[Service]
+User=pi
+Group=pi
+ExecStart=/usr/local/bin/ngrok http 3102 --url=https://affluent-unwieldy-parakeet.ngrok-free.dev --log=stdout --log-level=info --config /home/pi/.config/ngrok/ngrok.yml
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

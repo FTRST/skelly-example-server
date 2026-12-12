@@ -15,7 +15,21 @@
 
 use futures::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use skelly_ble::{scan, unhex, Config, Mask, Part, Session, CMD_CA, CMD_C6, CMD_D0, CMD_E0, CMD_E1, CMD_E5, CMD_E6, CMD_FA, CMD_FD, CMD_FE};
+use skelly_ble::{scan, unhex, Config, Host, Mask, Part, Session, CMD_CA, CMD_C6, CMD_D0, CMD_E0, CMD_E1, CMD_E5, CMD_E6, CMD_FA, CMD_FD, CMD_FE};
+
+mod linux_host;
+
+/// Platform host: the macOS adapter on a Mac, the BlueZ/PulseAudio adapter on Linux.
+fn host_for(cfg: &Config) -> Box<dyn Host> {
+    #[cfg(target_os = "linux")]
+    {
+        Box::new(linux_host::LinuxHost::new(&cfg.classic_mac))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Box::new(skelly_ble::MacHost::default_skelly())
+    }
+}
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
@@ -146,7 +160,7 @@ async fn play(steps: &[Step], cfg: Config, existing: Option<Session>) -> (Value,
                 } else {
                     let mut c = cfg.clone();
                     c.fresh_pair = *fresh_pair;
-                    match Session::open(c).await {
+                    match Session::open_with(host_for(&c), c).await {
                         Ok(s) => {
                             attested = s.attested().label().to_string();
                             let d = format!("attested={} · {}", s.attested().label(), s.status().labels().iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" · "));
@@ -393,7 +407,7 @@ async fn run_command(shared: &Shared, cfg: &Config, v: &Value) -> Value {
                 c.device_name = name.to_string();
             }
             c.fresh_pair = v.get("fresh_pair").and_then(|f| f.as_bool()).unwrap_or(false);
-            match Session::open(c).await {
+            match Session::open_with(host_for(&c), c).await {
                 Ok(s) => {
                     let detail = format!("attested={} · {}", s.attested().label(), s.status().labels().iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" · "));
                     let sj = session_json(&s);
@@ -532,6 +546,66 @@ async fn handle_stream(stream: TcpStream, shared: Shared, cfg: Config) -> Result
     Ok(())
 }
 
+/// Relay PCM from a browser (Ultravox agent audio) into PulseAudio's default sink via `pacat`.
+/// First text message is `{"type":"init","rate":48000,"channels":2}`; binary frames are s16le.
+async fn handle_audio(stream: TcpStream) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Child, Command, Stdio};
+
+    let ws = WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
+    let (mut write, mut read) = ws.split();
+    let mut child: Option<Child> = None;
+    let mut stdin: Option<std::process::ChildStdin> = None;
+
+    while let Some(msg) = read.next().await {
+        let msg = msg.map_err(|e| format!("audio ws read: {e}"))?;
+        match msg {
+            Message::Text(t) => {
+                let v: Value = serde_json::from_str(&t).unwrap_or(json!({}));
+                let rate = v.get("rate").and_then(|r| r.as_u64()).unwrap_or(48000);
+                let channels = v.get("channels").and_then(|c| c.as_u64()).unwrap_or(2);
+                let mut cmd = Command::new("pacat");
+                cmd.args([
+                    "--playback",
+                    "--format=s16le",
+                    &format!("--rate={rate}"),
+                    &format!("--channels={channels}"),
+                    "--latency-msec=60",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+                match cmd.spawn() {
+                    Ok(mut c) => {
+                        stdin = c.stdin.take();
+                        child = Some(c);
+                        let out = json!({"type":"result","op":"audio","ok":true,"rate":rate,"channels":channels});
+                        let _ = write.send(Message::Text(out.to_string())).await;
+                        println!("audio relay: pacat rate={rate} ch={channels}");
+                    }
+                    Err(e) => {
+                        let out = json!({"type":"result","op":"audio","ok":false,"detail":format!("spawn pacat: {e}")});
+                        let _ = write.send(Message::Text(out.to_string())).await;
+                    }
+                }
+            }
+            Message::Binary(b) => {
+                if let Some(si) = stdin.as_mut() {
+                    si.write_all(b.as_ref()).map_err(|e| format!("pacat write: {e}"))?;
+                }
+            }
+            Message::Close(_) => break,
+            Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => continue,
+        }
+    }
+    drop(stdin);
+    if let Some(mut c) = child {
+        let _ = c.kill();
+    }
+    println!("audio relay closed");
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -570,7 +644,7 @@ async fn main() -> Result<(), String> {
     }
 
     let listener = TcpListener::bind(("0.0.0.0", port)).await.map_err(|e| format!("bind {port}: {e}"))?;
-    println!("skelly-example-server on http://0.0.0.0:{port} (LAN-reachable) — GET /health · GET /status · POST /play · POST /setup /speak /move · WS /stream");
+    println!("skelly-example-server on http://0.0.0.0:{port} (LAN-reachable) — GET /health · GET /status · POST /play · POST /setup /speak /move · WS /stream /audio");
     let shared: Shared = Arc::new(Mutex::new(None));
 
     loop {
@@ -584,7 +658,7 @@ async fn main() -> Result<(), String> {
         };
         println!("{peer} {method} {path}");
 
-        if method == "GET" && path == "/stream" {
+        if method == "GET" && (path == "/stream" || path == "/audio") {
             let accept = match ws_accept_key(&head) {
                 Some(a) => a,
                 None => {
@@ -596,13 +670,21 @@ async fn main() -> Result<(), String> {
                 println!("ws upgrade error: {e}");
                 continue;
             }
-            let sh = shared.clone();
-            let c = cfg.clone();
-            tokio::spawn(async move {
-                if let Err(e) = handle_stream(stream, sh, c).await {
-                    println!("ws closed: {e}");
-                }
-            });
+            if path == "/audio" {
+                tokio::spawn(async move {
+                    if let Err(e) = handle_audio(stream).await {
+                        println!("audio ws closed: {e}");
+                    }
+                });
+            } else {
+                let sh = shared.clone();
+                let c = cfg.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = handle_stream(stream, sh, c).await {
+                        println!("ws closed: {e}");
+                    }
+                });
+            }
             continue;
         }
 

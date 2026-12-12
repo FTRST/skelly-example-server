@@ -1,0 +1,12 @@
+[Unit]
+Description=Skelly boot bring-up — radio, Wi-Fi, services, auto-attach
+After=network-online.target bluetooth.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/skelly-up.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

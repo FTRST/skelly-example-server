@@ -1,0 +1,19 @@
+[Unit]
+Description=Skelly backend — BLE control + classic A2DP route
+After=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+User=pi
+Group=pi
+WorkingDirectory=/home/pi/skelly-example-server
+ExecStartPre=/usr/bin/pulseaudio --start
+ExecStart=/home/pi/skelly-example-server/target/release/skelly-example-server --port 3102
+Restart=on-failure
+RestartSec=5
+Environment=RUST_LOG=info
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=PULSE_SERVER=unix:/run/user/1000/pulse/native
+
+[Install]
+WantedBy=multi-user.target
